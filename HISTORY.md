@@ -16,6 +16,19 @@ Release History
     folders.
 -   `create_folder()` no longer reuses a folder with the same name from
     another location.
+-   Fix downloads losing the end of the file when the temp folder is on
+    another disk than the destination.
+-   Security: a remote file name can no longer make `download()` write
+    outside the destination folder.
+-   Security: encryption keys are made with a secure random generator.
+-   Fix names with non-latin letters of files uploaded with Mega's apps.
+-   Fix login to older accounts with non-latin letters in the password.
+-   `login()` accepts a two-factor `mfa_code`.
+-   Fix file links with a `-` in their id.
+-   Fix `export(node_id=...)` of files.
+-   Failed uploads and downloads, wrong link keys and links to folders raise
+    a clear `RequestError`. Failed downloads no longer leave temp files.
+-   `add_contact()` raises a `ValidationError` for invalid addresses.
 -   `RequestError` supports text messages and unknown error codes.
 -   Requests Mega asks to retry now fail with a `RequestError` after 8
     attempts, previously retried forever.

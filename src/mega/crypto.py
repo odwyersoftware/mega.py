@@ -3,11 +3,13 @@ from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import itertools
 import json
+import math
 import base64
 import os
 import struct
 import binascii
 import random
+import secrets
 import sys
 
 # Python3 compatibility
@@ -56,6 +58,19 @@ def stringhash(str, aeskey):
     return a32_to_base64((h32[0], h32[2]))
 
 
+def password_to_a32(password):
+    """
+    Password of a v1 account as 32 bit integers, the way Mega's web client
+    does it: one byte per UTF-16 unit, larger units overlap the byte before
+    """
+    data = password.encode('utf-16-be')
+    units = struct.unpack(f'>{len(data) // 2}H', data)
+    result = [0] * math.ceil(len(units) / 4)
+    for i, unit in enumerate(units):
+        result[i // 4] |= unit << (24 - i % 4 * 8) & 0xFFFFFFFF
+    return tuple(result)
+
+
 def prepare_key(arr):
     pkey = [0x93C467E3, 0x7DB0C7A4, 0xD1BE3F81, 0x0152CB56]
     for r in range(0x10000):
@@ -86,10 +101,10 @@ def encrypt_attr(attr, key):
 
 
 def decrypt_attr(attr, key):
-    attr = aes_cbc_decrypt(attr, a32_to_str(key))
-    attr = makestring(attr)
-    attr = attr.rstrip('\0')
-    return json.loads(attr[4:]) if attr[:6] == 'MEGA{"' else False
+    attr = aes_cbc_decrypt(attr, a32_to_str(key)).rstrip(b'\0')
+    if not attr.startswith(b'MEGA{"'):
+        return False
+    return json.loads(attr[4:].decode(errors='replace'))
 
 
 def a32_to_str(a):
@@ -199,6 +214,22 @@ def solve_hashcash(challenge):
                 if solved:
                     prefix = base64_url_encode(struct.pack('>I', nonce))
                     return f'1:{token}:{prefix}'
+
+
+def random_a32(length):
+    """
+    Random 32 bit integers, safe to use as an encryption key
+    """
+    return str_to_a32(secrets.token_bytes(length * 4))
+
+
+def unpack_file_key(file_key):
+    """
+    Split the key of a file in its AES key, IV and meta MAC
+    """
+    key = (file_key[0] ^ file_key[4], file_key[1] ^ file_key[5],
+           file_key[2] ^ file_key[6], file_key[3] ^ file_key[7])
+    return key, file_key[4:6] + (0, 0), file_key[6:8]
 
 
 def make_id(length):

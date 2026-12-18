@@ -180,6 +180,28 @@ class TestRetry:
 
         assert exc_info.value.code == -3
 
+    def test_retries_server_errors(self, mega):
+        with requests_mock.Mocker() as m:
+            m.post(API_URL, [{
+                'status_code': 503,
+                'text': '<html>'
+            }, {
+                'text': '0'
+            }])
+
+            assert mega._api_request({}) == 0
+
+    @pytest.mark.parametrize('text', ['-9', '[-9]'])
+    def test_other_errors_are_not_retried(self, mega, sleep, text):
+        with requests_mock.Mocker() as m:
+            m.post(API_URL, text=text)
+
+            with pytest.raises(RequestError) as exc_info:
+                mega._api_request({})
+
+        assert exc_info.value.code == -9
+        sleep.assert_not_called()
+
 
 @pytest.mark.parametrize('first_byte', [0, 1, 255])
 def test_login_session_id(mega, first_byte):

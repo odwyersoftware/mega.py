@@ -1,17 +1,21 @@
+"""
+Tests against the real Mega service
+
+They use the account in the EMAIL and PASS environment variables, or a
+temporary guest account when those are not set.
+"""
 import random
 from pathlib import Path
 import os
 
-import requests_mock
 import pytest
 
 from mega import Mega
 
-TEST_CONTACT = 'test@mega.co.nz'
 TEST_PUBLIC_URL = (
     'https://mega.nz/#!hYVmXKqL!r0d0-WRnFwulR_shhuEDwrY1Vo103-am1MyUy8oV6Ps')
-TEST_FILE = os.path.basename(__file__)
-MODULE = 'mega.mega'
+needs_account = pytest.mark.skipif('EMAIL' not in os.environ,
+                                   reason='Mega does not let guests share')
 
 
 @pytest.fixture
@@ -22,7 +26,8 @@ def folder_name():
 @pytest.fixture
 def mega(folder_name):
     mega_ = Mega()
-    mega_.login(email=os.environ['EMAIL'], password=os.environ['PASS'])
+    mega_.login(email=os.environ.get('EMAIL'),
+                password=os.environ.get('PASS'))
     created_nodes = mega_.create_folder(folder_name)
     yield mega_
     node_id = next(iter(created_nodes.values()))
@@ -66,12 +71,13 @@ def test_get_files(mega):
     assert isinstance(files, dict)
 
 
+@needs_account
 def test_get_link(mega, uploaded_file):
     link = mega.get_link(uploaded_file)
     assert isinstance(link, str)
 
 
-@pytest.mark.skip
+@needs_account
 class TestExport:
     def test_export_folder(self, mega, folder_name):
         public_url = None
@@ -147,10 +153,11 @@ class TestFind:
         file1 = mega.find(f'{folder_name}/test.py')
         assert file1
 
-        dest_node_id2 = mega.create_folder('new_folder')['new_folder']
+        dest_node_id2 = mega.create_folder('new_folder',
+                                           dest=dest_node_id)['new_folder']
         mega.upload(__file__, dest=dest_node_id2, dest_filename='test.py')
 
-        file2 = mega.find('new_folder/test.py')
+        file2 = mega.find(f'{folder_name}/new_folder/test.py')
         assert file2
         # Check that the correct test.py was found
         assert file1 != file2
@@ -203,47 +210,38 @@ def test_download(mega, tmpdir, folder_name):
                                 dest_path=tmpdir,
                                 dest_filename='test.py')
 
-    assert output_path.exists()
+    assert output_path.read_bytes() == Path(__file__).read_bytes()
 
 
-def test_empty_trash(mega):
-    # resp None if already empty, else int
-    resp = mega.empty_trash()
-    if resp is not None:
-        assert isinstance(resp, int)
+def test_download_url(mega, tmpdir):
+    output_path = mega.download_url(TEST_PUBLIC_URL, dest_path=tmpdir)
+
+    info = mega.get_public_url_info(TEST_PUBLIC_URL)
+    assert output_path.name == info['name']
+    assert output_path.stat().st_size == info['size']
 
 
-def test_add_contact(mega):
-    resp = mega.add_contact(TEST_CONTACT)
-    assert isinstance(resp, int)
+def test_empty_trash(folder_name):
+    # Always a guest, this would delete the files in the trash of an account
+    mega = Mega().login()
+    mega.delete(mega.create_folder(folder_name)[folder_name])
+    assert mega.get_files_in_node(4)
 
+    assert mega.empty_trash() == 0
 
-def test_remove_contact(mega):
-    resp = mega.remove_contact(TEST_CONTACT)
-    assert isinstance(resp, int)
+    assert mega.get_files_in_node(4) == {}
 
 
 @pytest.mark.parametrize('url, expected_file_id_and_key', [
     ('https://mega.nz/#!Ue5VRSIQ!kC2E4a4JwfWWCWYNJovGFHlbz8F'
      'N-ISsBAGPzvTjT6k',
      'Ue5VRSIQ!kC2E4a4JwfWWCWYNJovGFHlbz8FN-ISsBAGPzvTjT6k'),
+    ('https://mega.nz/file/cH-1D_DR#qH7QOfRcM-7N9riZWdSjsRq'
+     '5VDTLfIhThx1capgVA30',
+     'cH-1D_DR!qH7QOfRcM-7N9riZWdSjsRq5VDTLfIhThx1capgVA30'),
     ('https://mega.nz/file/cH51DYDR#qH7QOfRcM-7N9riZWdSjsRq'
      '5VDTLfIhThx1capgVA30',
      'cH51DYDR!qH7QOfRcM-7N9riZWdSjsRq5VDTLfIhThx1capgVA30'),
 ])
 def test_parse_url(url, expected_file_id_and_key, mega):
     assert mega._parse_url(url) == expected_file_id_and_key
-
-
-@pytest.mark.skip
-class TestAPIRequest:
-    @pytest.mark.parametrize('response_text', ['-3', '-9'])
-    def test_when_api_returns_int_raises_exception(
-        self,
-        mega,
-        response_text,
-    ):
-        with requests_mock.Mocker() as m:
-            m.post(f'{mega.schema}://g.api.{mega.domain}/cs',
-                   text=response_text)
-            mega._api_request(data={})
