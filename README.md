@@ -1,19 +1,8 @@
-This library is no longer maintained, you should instead use the official CLI client MEGAcmd:
-
-Download it: https://mega.io/cmd#downloadapps
-
-Learn how to use it: https://github.com/meganz/MEGAcmd/blob/master/UserGuide.md
-
-
-----
-
-
 Mega.py
 =======
 
-[![Build
-Status](https://travis-ci.org/odwyersoftware/mega.py.png?branch=master)](https://travis-ci.org/odwyersoftware/mega.py)
-[![Downloads](https://pypip.in/d/mega.py/badge.png)](https://crate.io/packages/mega.py/)  [![PyPI version](https://badge.fury.io/py/mega.py.svg)](https://pypi.org/project/mega.py/)
+[![Tests](https://github.com/odwyersoftware/mega.py/actions/workflows/tests.yml/badge.svg)](https://github.com/odwyersoftware/mega.py/actions/workflows/tests.yml)
+[![PyPI version](https://badge.fury.io/py/mega.py.svg)](https://pypi.org/project/mega.py/)
 
 Python library for the [Mega.co.nz](https://mega.nz/aff=Zo6IxNaHw14)
 API, currently supporting:
@@ -27,7 +16,7 @@ API, currently supporting:
 -   renaming
 -   moving files
 
-This is a work in progress, further functionality coming shortly.
+This library is actively maintained and supports Python 3.8 and newer.
 
 For more detailed information see API\_INFO.md
 
@@ -62,6 +51,8 @@ mega = Mega()
 
 ```python
 m = mega.login(email, password)
+# when two-factor authentication is enabled
+m = mega.login(email, password, mfa_code='123456')
 # login using a temporary anonymous account
 m = mega.login()
 ```
@@ -170,6 +161,53 @@ Returns a dict of folder node name and node\_id, e.g.
 file = m.find('myfile.doc')
 m.rename(file, 'my_file.doc')
 ```
+
+### Delete a file or a folder
+
+```python
+file = m.find('myfile.doc')
+# move it to the trash
+m.delete(file[0])
+# or delete it for good
+m.destroy(file[0])
+# delete everything in the trash for good
+m.empty_trash()
+```
+
+### Move a file or a folder
+
+```python
+file = m.find('myfile.doc')
+m.move(file[0], m.find('my_mega_folder'))
+```
+
+### Handle errors
+
+```python
+from mega.errors import RequestError
+
+try:
+    m = mega.login(email, password)
+except RequestError as exc:
+    print(exc.code, exc)  # e.g. -9 when the email or password is wrong
+```
+
+Limitations
+-----------
+
+-   Links to folders can not be downloaded or imported, only links to files.
+-   Mega does not let guest accounts create public links.
+
+Tests
+-----
+
+```
+pip install -r requirements-dev.txt
+pytest --ignore=src/tests/test_mega.py  # offline
+pytest src/tests/test_mega.py  # on Mega, with a temporary guest account
+```
+
+Set the `EMAIL` and `PASS` environment variables to also test sharing.
 
 ## Contact Support
 

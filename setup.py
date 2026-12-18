@@ -34,6 +34,7 @@ setup(name='mega.py',
       author_email='hello@odwyer.software',
       license='Creative Commons Attribution-Noncommercial-Share Alike license',
       install_requires=install_requires,
+      python_requires='>=3.8',
       classifiers=[
           'Intended Audience :: Developers',
           'Operating System :: OS Independent',
