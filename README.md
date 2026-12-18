@@ -1,13 +1,3 @@
-This library is no longer maintained, you should instead use the official CLI client MEGAcmd:
-
-Download it: https://mega.io/cmd#downloadapps
-
-Learn how to use it: https://github.com/meganz/MEGAcmd/blob/master/UserGuide.md
-
-
-----
-
-
 Mega.py
 =======
 
@@ -27,7 +17,7 @@ API, currently supporting:
 -   renaming
 -   moving files
 
-This is a work in progress, further functionality coming shortly.
+This library is actively maintained and supports Python 3.8 and newer.
 
 For more detailed information see API\_INFO.md
 

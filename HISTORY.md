@@ -7,6 +7,7 @@ Release History
 -   Fix login for accounts where Mega asks for a proof of work, which
     failed with `JSONDecodeError`.
 -   Fix login occasionally producing an invalid session.
+-   The library is maintained again.
 -   Support Python 3.11 and newer, removes the `pathlib` dependency.
 -   Fix upload and download of empty files and of files whose last chunk
     is 16 bytes or less.
