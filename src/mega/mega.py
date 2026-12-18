@@ -1,5 +1,6 @@
 import math
 import re
+from http import HTTPStatus
 import json
 import logging
 import secrets
@@ -10,21 +11,24 @@ from Crypto.PublicKey import RSA
 from Crypto.Util import Counter
 import os
 import random
-import binascii
 import tempfile
 import shutil
 
 import requests
-from tenacity import retry, wait_exponential, retry_if_exception_type
+from tenacity import (retry, wait_exponential, retry_if_exception_type,
+                      stop_after_attempt)
 
-from .errors import ValidationError, RequestError
+from .errors import ValidationError, RequestError, TemporaryRequestError
 from .crypto import (a32_to_base64, encrypt_key, base64_url_encode,
                      encrypt_attr, base64_to_a32, base64_url_decode,
                      decrypt_attr, a32_to_str, get_chunks, str_to_a32,
                      decrypt_key, mpi_to_int, stringhash, prepare_key, make_id,
-                     makebyte, modular_inverse)
+                     modular_inverse, chunk_mac, solve_hashcash)
 
 logger = logging.getLogger(__name__)
+
+MAX_REQUEST_ATTEMPTS = 8
+MAX_HASHCASH_ATTEMPTS = 3
 
 
 class Mega:
@@ -145,12 +149,39 @@ class Mega:
 
             encrypted_sid = mpi_to_int(base64_url_decode(resp['csid']))
 
-            sid = '%x' % rsa_decrypter._decrypt(encrypted_sid)
-            sid = binascii.unhexlify('0' + sid if len(sid) % 2 else sid)
-            self.sid = base64_url_encode(sid[:43])
+            sid = int(rsa_decrypter._decrypt(encrypted_sid))
+            # Keep leading zero bytes, same sizes as in Mega's own SDK
+            factors_length = sum(
+                math.ceil(factor.bit_length() / 8)
+                for factor in (first_factor_p, second_factor_q))
+            sid_length = max(factors_length - 2,
+                             math.ceil(sid.bit_length() / 8))
+            self.sid = base64_url_encode(sid.to_bytes(sid_length, 'big')[:43])
 
-    @retry(retry=retry_if_exception_type(RuntimeError),
-           wait=wait_exponential(multiplier=2, min=2, max=60))
+    def _post(self, url, **kwargs):
+        """
+        POST to the API, answering its proof of work challenge if it has one
+        """
+        response = requests.post(url, timeout=self.timeout, **kwargs)
+        for _ in range(MAX_HASHCASH_ATTEMPTS):
+            challenge = response.headers.get('X-Hashcash')
+            if (response.status_code != HTTPStatus.PAYMENT_REQUIRED
+                    or not challenge):
+                return response
+            logger.info('Solving proof of work challenge...')
+            response = requests.post(
+                url,
+                timeout=self.timeout,
+                headers={'X-Hashcash': solve_hashcash(challenge)},
+                **kwargs)
+        if response.status_code == HTTPStatus.PAYMENT_REQUIRED:
+            raise RequestError('Proof of work challenge was not accepted')
+        return response
+
+    @retry(retry=retry_if_exception_type(TemporaryRequestError),
+           wait=wait_exponential(multiplier=2, min=2, max=60),
+           stop=stop_after_attempt(MAX_REQUEST_ATTEMPTS),
+           reraise=True)
     def _api_request(self, data):
         params = {'id': self.sequence_num}
         self.sequence_num += 1
@@ -163,12 +194,7 @@ class Mega:
             data = [data]
 
         url = f'{self.schema}://g.api.{self.domain}/cs'
-        response = requests.post(
-            url,
-            params=params,
-            data=json.dumps(data),
-            timeout=self.timeout,
-        )
+        response = self._post(url, params=params, data=json.dumps(data))
         json_resp = json.loads(response.text)
         try:
             if isinstance(json_resp, list):
@@ -182,9 +208,8 @@ class Mega:
             if int_resp == 0:
                 return int_resp
             if int_resp == -3:
-                msg = 'Request failed, retrying'
-                logger.info(msg)
-                raise RuntimeError(msg)
+                logger.info('Request failed, retrying')
+                raise TemporaryRequestError(int_resp)
             raise RequestError(int_resp)
         return json_resp[0]
 
@@ -286,27 +311,29 @@ class Mega:
                 shared_keys[s_item['u']][s_item['h']] = ok_dict[s_item['h']]
         self.shared_keys = shared_keys
 
-    def find_path_descriptor(self, path, files=()):
+    def find_path_descriptor(self, path, files=(), parent_node_id=None):
         """
         Find descriptor of folder inside a path. i.e.: folder1/folder2/folder3
         Params:
             path, string like folder1/folder2/folder3
+            parent_node_id, folder the path starts in, default Cloud Drive
         Return:
             Descriptor (str) of folder3 if exists, None otherwise
         """
         paths = path.split('/')
 
         files = files or self.get_files()
-        parent_desc = self.root_id
+        parent_desc = parent_node_id or self.root_id
         found = False
         for foldername in paths:
             if foldername != '':
                 for file in files.items():
-                    if (file[1]['a'] and file[1]['t']
-                            and file[1]['a']['n'] == foldername):
+                    if (file[1]['t']
+                            and self._node_name(file[1]) == foldername):
                         if parent_desc == file[1]['p']:
                             parent_desc = file[0]
                             found = True
+                            break
                 if found:
                     found = False
                 else:
@@ -322,28 +349,38 @@ class Mega:
             return files[handle]
         path = Path(filename)
         filename = path.name
-        parent_dir_name = path.parent.name
-        for file in list(files.items()):
-            parent_node_id = None
-            try:
-                if parent_dir_name:
-                    parent_node_id = self.find_path_descriptor(parent_dir_name,
-                                                               files=files)
-                    if (filename and parent_node_id and file[1]['a']
-                            and file[1]['a']['n'] == filename
-                            and parent_node_id == file[1]['p']):
-                        if (exclude_deleted and self._trash_folder_node_id
-                                == file[1]['p']):
-                            continue
-                        return file
-                elif (filename and file[1]['a']
-                      and file[1]['a']['n'] == filename):
-                    if (exclude_deleted
-                            and self._trash_folder_node_id == file[1]['p']):
-                        continue
-                    return file
-            except TypeError:
+        parent_node_id = None
+        if path.parent.name:
+            parent_node_id = self.find_path_descriptor(path.parent.as_posix(),
+                                                       files=files)
+            if not parent_node_id:
+                return None
+        for file in files.items():
+            node = file[1]
+            if not filename or self._node_name(node) != filename:
                 continue
+            if parent_node_id and node['p'] != parent_node_id:
+                continue
+            if exclude_deleted and self._is_deleted(node, files):
+                continue
+            return file
+
+    def _node_name(self, node):
+        """
+        Name of a node, None when its attributes could not be decrypted
+        """
+        attributes = node['a']
+        return attributes.get('n') if isinstance(attributes, dict) else None
+
+    def _is_deleted(self, node, files):
+        """
+        Whether a node is in the trash, at any depth
+        """
+        while node:
+            if node['p'] == self._trash_folder_node_id:
+                return True
+            node = files.get(node['p'])
+        return False
 
     def get_files(self):
         logger.info('Getting all files...')
@@ -707,9 +744,8 @@ class Mega:
                                   initial_value=((iv[0] << 32) + iv[1]) << 64)
             aes = AES.new(k_str, AES.MODE_CTR, counter=counter)
 
-            mac_str = '\0' * 16
-            mac_encryptor = AES.new(k_str, AES.MODE_CBC,
-                                    mac_str.encode("utf8"))
+            mac_str = b'\0' * 16
+            mac_encryptor = AES.new(k_str, AES.MODE_CBC, mac_str)
             iv_str = a32_to_str([iv[0], iv[1], iv[0], iv[1]])
 
             for chunk_start, chunk_size in get_chunks(file_size):
@@ -717,21 +753,9 @@ class Mega:
                 chunk = aes.decrypt(chunk)
                 temp_output_file.write(chunk)
 
-                encryptor = AES.new(k_str, AES.MODE_CBC, iv_str)
-                for i in range(0, len(chunk) - 16, 16):
-                    block = chunk[i:i + 16]
-                    encryptor.encrypt(block)
-
-                # fix for files under 16 bytes failing
-                if file_size > 16:
-                    i += 16
-                else:
-                    i = 0
-
-                block = chunk[i:i + 16]
-                if len(block) % 16:
-                    block += b'\0' * (16 - (len(block) % 16))
-                mac_str = mac_encryptor.encrypt(encryptor.encrypt(block))
+                if chunk:
+                    mac_str = mac_encryptor.encrypt(
+                        chunk_mac(chunk, k_str, iv_str))
 
                 file_info = os.stat(temp_output_file.name)
                 logger.info('%s of %s downloaded', file_info.st_size,
@@ -768,30 +792,16 @@ class Mega:
             upload_progress = 0
             completion_file_handle = None
 
-            mac_str = '\0' * 16
-            mac_encryptor = AES.new(k_str, AES.MODE_CBC,
-                                    mac_str.encode("utf8"))
+            mac_str = b'\0' * 16
+            mac_encryptor = AES.new(k_str, AES.MODE_CBC, mac_str)
             iv_str = a32_to_str([ul_key[4], ul_key[5], ul_key[4], ul_key[5]])
             if file_size > 0:
                 for chunk_start, chunk_size in get_chunks(file_size):
                     chunk = input_file.read(chunk_size)
                     upload_progress += len(chunk)
 
-                    encryptor = AES.new(k_str, AES.MODE_CBC, iv_str)
-                    for i in range(0, len(chunk) - 16, 16):
-                        block = chunk[i:i + 16]
-                        encryptor.encrypt(block)
-
-                    # fix for files under 16 bytes failing
-                    if file_size > 16:
-                        i += 16
-                    else:
-                        i = 0
-
-                    block = chunk[i:i + 16]
-                    if len(block) % 16:
-                        block += makebyte('\0' * (16 - len(block) % 16))
-                    mac_str = mac_encryptor.encrypt(encryptor.encrypt(block))
+                    mac_str = mac_encryptor.encrypt(
+                        chunk_mac(chunk, k_str, iv_str))
 
                     # encrypt file and upload
                     chunk = aes.encrypt(chunk)
@@ -879,24 +889,20 @@ class Mega:
 
     def create_folder(self, name, dest=None):
         dirs = tuple(dir_name for dir_name in str(name).split('/') if dir_name)
-        folder_node_ids = {}
-        for idx, directory_name in enumerate(dirs):
-            existing_node_id = self.find_path_descriptor(directory_name)
-            if existing_node_id:
-                folder_node_ids[idx] = existing_node_id
-                continue
-            if idx == 0:
-                if dest is None:
-                    parent_node_id = self._root_node_id()
-                else:
-                    parent_node_id = dest
-            else:
-                parent_node_id = folder_node_ids[idx - 1]
-            created_node = self._mkdir(name=directory_name,
-                                       parent_node_id=parent_node_id)
-            node_id = created_node['f'][0]['h']
-            folder_node_ids[idx] = node_id
-        return dict(zip(dirs, folder_node_ids.values()))
+        files = self.get_files()
+        parent_node_id = dest or self._root_node_id()
+        folder_node_ids = []
+        for directory_name in dirs:
+            node_id = self.find_path_descriptor(directory_name,
+                                                files=files,
+                                                parent_node_id=parent_node_id)
+            if not node_id:
+                created_node = self._mkdir(name=directory_name,
+                                           parent_node_id=parent_node_id)
+                node_id = created_node['f'][0]['h']
+            folder_node_ids.append(node_id)
+            parent_node_id = node_id
+        return dict(zip(dirs, folder_node_ids))
 
     def rename(self, file, new_name):
         file = file[1]

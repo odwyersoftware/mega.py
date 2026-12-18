@@ -45,6 +45,7 @@ _CODE_TO_DESCRIPTIONS = {
     -20: ('EWRITE', 'Write failed'),
     -21: ('EREAD', 'Read failed'),
     -22: ('EAPPKEY', 'Invalid application key; request not processed'),
+    -26: ('EMFAREQUIRED', 'Multi-factor authentication required'),
 }
 
 
@@ -53,10 +54,19 @@ class RequestError(Exception):
     Error in API request
     """
     def __init__(self, message):
-        code = message
-        self.code = code
-        code_desc, long_desc = _CODE_TO_DESCRIPTIONS[code]
-        self.message = f'{code_desc}, {long_desc}'
+        self.code = message
+        if isinstance(message, int):
+            code_desc, long_desc = _CODE_TO_DESCRIPTIONS.get(
+                message, ('EUNKNOWN', f'Unknown error code {message}'))
+            message = f'{code_desc}, {long_desc}'
+        self.message = message
 
     def __str__(self):
         return self.message
+
+
+class TemporaryRequestError(RequestError):
+    """
+    Mega asked for the request to be retried later (EAGAIN)
+    """
+    pass

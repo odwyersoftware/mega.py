@@ -4,7 +4,20 @@ Release History
 1.0.9 (unreleased)
 ------------------
 
-- Nothing changed yet.
+-   Fix login for accounts where Mega asks for a proof of work, which
+    failed with `JSONDecodeError`.
+-   Fix login occasionally producing an invalid session.
+-   Support Python 3.11 and newer, removes the `pathlib` dependency.
+-   Fix upload and download of empty files and of files whose last chunk
+    is 16 bytes or less.
+-   `find()` supports paths of any depth.
+-   `find(exclude_deleted=True)` also excludes files inside deleted
+    folders.
+-   `create_folder()` no longer reuses a folder with the same name from
+    another location.
+-   `RequestError` supports text messages and unknown error codes.
+-   Requests Mega asks to retry now fail with a `RequestError` after 8
+    attempts, previously retried forever.
 
 
 1.0.8 (2020-06-25)

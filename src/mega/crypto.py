@@ -1,6 +1,10 @@
 from Crypto.Cipher import AES
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import itertools
 import json
 import base64
+import os
 import struct
 import binascii
 import random
@@ -158,6 +162,43 @@ def get_chunks(size):
         if s < 0x100000:
             s += 0x20000
     yield (p, size - p)
+
+
+def chunk_mac(chunk, key, iv):
+    """
+    CBC-MAC of one file chunk, zero padded to the AES block size
+    """
+    if len(chunk) % 16:
+        chunk += b'\0' * (16 - len(chunk) % 16)
+    return AES.new(key, AES.MODE_CBC, iv).encrypt(chunk)[-16:]
+
+
+def solve_hashcash(challenge):
+    """
+    Solve the proof of work Mega sends in the X-Hashcash header on login.
+
+    Finds a 4 byte prefix for which the SHA-256 of prefix + repeated token
+    starts with a number no higher than the limit set by the server.
+    """
+    _, easiness, _, token = challenge.split(':')
+    easiness = int(easiness)
+    limit = (((easiness & 63) << 1) + 1) << ((easiness >> 6) * 7 + 3)
+    body = base64_url_decode(token) * 262144
+
+    def is_solution(nonce):
+        digest = hashlib.sha256(struct.pack('>I', nonce))
+        digest.update(body)
+        return struct.unpack('>I', digest.digest()[:4])[0] <= limit
+
+    # hashlib releases the GIL, so threads do run in parallel here
+    workers = min(os.cpu_count() or 1, 8)
+    with ThreadPoolExecutor(workers) as pool:
+        for start in itertools.count(0, workers):
+            nonces = range(start, start + workers)
+            for nonce, solved in zip(nonces, pool.map(is_solution, nonces)):
+                if solved:
+                    prefix = base64_url_encode(struct.pack('>I', nonce))
+                    return f'1:{token}:{prefix}'
 
 
 def make_id(length):

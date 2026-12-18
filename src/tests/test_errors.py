@@ -12,3 +12,14 @@ def test_request_error(code, exp_message):
     assert exc.code == code
     assert exc.message == exp_message
     assert str(exc) == exp_message
+
+
+def test_request_error_with_text_message():
+    assert str(RequestError('Url key missing')) == 'Url key missing'
+
+
+def test_request_error_with_unknown_code():
+    exc = RequestError(-999)
+
+    assert exc.code == -999
+    assert str(exc) == 'EUNKNOWN, Unknown error code -999'
